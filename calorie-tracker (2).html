@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calorie tracker</title>
+<meta name="claude:search" content="A plain, simple calorie tracker. You type in a food, its calories and the meal, and it lists them in a basic table with a daily total and calories left against a goal. You can move between days and remove items. Like a basic food diary.">
+<style>
+:root{color-scheme:light dark}
+body{max-width:700px;margin:24px auto;padding:0 14px;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;background:light-dark(#f6f7f9,#16181b);color:light-dark(#222,#eee)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+h1{margin:0 0 12px}
+h2{font-size:20px;margin:24px 0 8px}
+.box{background:light-dark(#fff,#22252a);border:1px solid light-dark(#dde1e6,#33373d);border-radius:10px;padding:14px 16px;margin:12px 0}
+table{border-collapse:collapse;width:100%;background:light-dark(#fff,#22252a);border-radius:10px;overflow:hidden}
+th,td{border-bottom:1px solid light-dark(#e5e8ec,#33373d);padding:8px 10px;text-align:left}
+th{background:light-dark(#eef1f4,#2a2e34);font-size:14px}
+input,select,button{font-size:16px;padding:6px 10px;border-radius:6px;border:1px solid light-dark(#bbb,#555);background:light-dark(#fff,#1b1d21);color:inherit}
+button{background:light-dark(#2f7d4f,#3a9a62);color:#fff;border:0;cursor:pointer}
+button:hover{filter:brightness(1.1)}
+#rows button{background:none;color:light-dark(#b33,#f77);border:1px solid currentColor;padding:3px 8px;font-size:14px}
+form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.prog{height:14px;background:light-dark(#e5e8ec,#33373d);border-radius:7px;overflow:hidden;margin-top:8px}
+#bar{height:100%;width:0;background:#3a9a62;transition:width .3s}
+#bar.over{background:#d9534f}
+</style>
+</head>
+<body>
+<h1>Calorie Tracker</h1>
+
+<p>
+  <button id="prev">&lt; Previous day</button>
+  <b id="dlabel">Today</b>
+  <button id="next">Next day &gt;</button>
+  <button id="today">Today</button>
+</p>
+
+<div class="box">
+  Eaten: <b id="eaten">0</b> &nbsp; Goal: <b id="goal">2000</b> &nbsp; <span id="leftlbl">Left</span>: <b id="left">2000</b>
+  <div class="prog"><div id="bar"></div></div>
+  <p style="margin:12px 0 0">
+    Daily goal: <input id="goalin" type="number" min="500" max="10000" style="width:6em">
+    <button id="savegoal">Save goal</button>
+  </p>
+</div>
+
+<h2>Add food</h2>
+<form id="addform" class="box">
+  Food: <input id="fname" maxlength="60" required>
+  Calories: <input id="fcal" type="number" min="0" max="5000" style="width:6em" required>
+  Meal:
+  <select id="fmeal">
+    <option>Breakfast</option><option>Lunch</option><option>Dinner</option><option>Snacks</option>
+  </select>
+  <button type="submit" id="addbtn">Add</button>
+</form>
+
+<h2>Food log</h2>
+<table>
+  <thead><tr><th>Food</th><th>Meal</th><th>Calories</th><th></th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<p><small id="status">Loading...</small></p>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const LKEY = 'calTrack.v1';
+const pad = n => String(n).padStart(2,'0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const parse = s => { const [y,m,d] = s.split('-').map(Number); return new Date(y,m-1,d); };
+const shift = (s,n) => { const d = parse(s); d.setDate(d.getDate()+n); return iso(d); };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+let goal = 2000, days = {}, sel = iso(new Date());
+let mode = 'loading', db = null, uid = null;
+
+function render(){
+  const list = days[sel] || [];
+  let eaten = 0;
+  for (const e of list) eaten += +e.cal || 0;
+  const left = goal - eaten;
+  $('dlabel').textContent = sel === iso(new Date()) ? 'Today' : parse(sel).toDateString();
+  $('eaten').textContent = eaten;
+  $('goal').textContent = goal;
+  $('leftlbl').textContent = left >= 0 ? 'Left' : 'Over';
+  $('left').textContent = Math.abs(left);
+  $('bar').style.width = Math.min(100, goal ? eaten / goal * 100 : 0) + '%';
+  $('bar').classList.toggle('over', left < 0);
+  if (document.activeElement !== $('goalin')) $('goalin').value = goal;
+  $('rows').innerHTML = list.length
+    ? list.map(e => `<tr><td>${esc(e.name)}</td><td>${esc(e.meal)}</td><td>${esc(e.cal)}</td><td><button data-id="${esc(e.id)}">Delete</button></td></tr>`).join('')
+    : '<tr><td colspan="4">No food logged for this day.</td></tr>';
+}
+
+// saving
+function saveDay(k){
+  if (mode === 'db'){
+    db.doc(`data/users/${uid}/d${k}`).set({entries: (days[k]||[]).map(e => ({...e}))}).catch(() => status('Could not save.'));
+  } else saveLocal();
+}
+function saveGoal(){
+  if (mode === 'db') db.doc(`data/users/${uid}/settings`).set({goal}).catch(() => status('Could not save.'));
+  else saveLocal();
+}
+function saveLocal(){ try{ localStorage.setItem(LKEY, JSON.stringify({goal, days})); }catch(e){} }
+function loadLocal(){ try{ const s = JSON.parse(localStorage.getItem(LKEY) || 'null'); if (s){ goal = s.goal || 2000; days = s.days || {}; } }catch(e){} }
+function status(t){ $('status').textContent = t; }
+function goLocal(msg){
+  if (mode !== 'loading') return;
+  mode = 'local'; loadLocal(); status(msg); $('addbtn').disabled = false; render();
+}
+
+async function init(){
+  $('addbtn').disabled = true;
+  const timer = setTimeout(() => goLocal('Saving in this browser only.'), 10000);
+  try{
+    if (!window.claude || !claude.use){ clearTimeout(timer); return goLocal('Saving in this browser only.'); }
+    const [d, u] = await Promise.all([claude.use('db'), claude.use('user')]);
+    if (!d || !u){ clearTimeout(timer); return goLocal('Saving in this browser only.'); }
+    const id = await u.id();
+    if (mode !== 'loading') return;
+    db = d; uid = id;
+    db.collection('data/users/' + uid).onSnapshot(snap => {
+      clearTimeout(timer);
+      const nd = {};
+      snap.docs.forEach(s => {
+        const v = s.data();
+        if (s.id === 'settings') goal = +v.goal || 2000;
+        else if (s.id[0] === 'd' && Array.isArray(v.entries)) nd[s.id.slice(1)] = v.entries.map(e => ({...e}));
+      });
+      days = nd;
+      if (mode === 'loading'){ mode = 'db'; $('addbtn').disabled = false; status('Saved to your account.'); }
+      render();
+    }, () => { clearTimeout(timer); goLocal('Saving in this browser only.'); });
+  }catch(e){ clearTimeout(timer); goLocal('Saving in this browser only.'); }
+}
+
+// buttons
+$('addform').addEventListener('submit', ev => {
+  ev.preventDefault();
+  if (mode === 'loading') return;
+  const name = $('fname').value.trim(), cal = $('fcal').value;
+  if (!name || cal === '') return;
+  (days[sel] = days[sel] || []).push({id: Date.now().toString(36), name, cal: Math.round(+cal), meal: $('fmeal').value, t: Date.now()});
+  saveDay(sel); render();
+  $('fname').value = ''; $('fcal').value = ''; $('fname').focus();
+});
+$('rows').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  days[sel] = (days[sel] || []).filter(e => e.id !== b.dataset.id);
+  saveDay(sel); render();
+});
+$('savegoal').addEventListener('click', () => {
+  const g = Math.round(+$('goalin').value);
+  if (g >= 500 && g <= 10000 && mode !== 'loading'){ goal = g; saveGoal(); render(); }
+});
+$('prev').addEventListener('click', () => { sel = shift(sel, -1); render(); });
+$('next').addEventListener('click', () => { sel = shift(sel, 1); render(); });
+$('today').addEventListener('click', () => { sel = iso(new Date()); render(); });
+
+render();
+init();
+}
+</script>
+</body>
+</html>
